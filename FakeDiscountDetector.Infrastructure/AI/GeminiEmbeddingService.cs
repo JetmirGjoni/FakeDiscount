@@ -18,6 +18,7 @@ namespace FakeDiscountDetector.Infrastructure.AI
     public sealed class GeminiEmbeddingService : ITextEmbeddingService
     {
         private const int BatchSize = 100; // batchEmbedContents accepts up to 100 texts per call
+        private const int MaxRateLimitWaitsPerBatch = 3;
 
         private readonly AppDbContext _db;
         private readonly HttpClient _http;
@@ -54,8 +55,18 @@ namespace FakeDiscountDetector.Infrastructure.AI
             {
                 if (cancellationToken.IsCancellationRequested) break;
 
-                var vectors = await EmbedBatchAsync(batch, cancellationToken);
-                if (vectors == null) break; // rate limited or failing: try the rest next run
+                float[][]? vectors = null;
+                for (int attempt = 0; attempt <= MaxRateLimitWaitsPerBatch; attempt++)
+                {
+                    var (v, rateLimited) = await EmbedBatchAsync(batch, cancellationToken);
+                    vectors = v;
+                    if (!rateLimited) break;
+                    // The free tier allows about 100 texts a minute: wait it out rather than
+                    // leave names unembedded, since grouped products are never revisited.
+                    Console.WriteLine($"Gemini embedding rate limit: waiting a minute ({result.Count}/{wanted.Count} names embedded).");
+                    await Task.Delay(TimeSpan.FromSeconds(61), cancellationToken);
+                }
+                if (vectors == null) break; // failing: try the rest next run
 
                 for (int i = 0; i < batch.Length; i++)
                 {
@@ -71,7 +82,7 @@ namespace FakeDiscountDetector.Infrastructure.AI
             return result;
         }
 
-        private async Task<float[][]?> EmbedBatchAsync(string[] texts, CancellationToken cancellationToken)
+        private async Task<(float[][]? Vectors, bool RateLimited)> EmbedBatchAsync(string[] texts, CancellationToken cancellationToken)
         {
             var model = _options.EmbeddingModel;
             var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents";
@@ -95,23 +106,25 @@ namespace FakeDiscountDetector.Infrastructure.AI
                 request.Headers.Add("x-goog-api-key", _apiKey);
                 using var response = await _http.SendAsync(request, cancellationToken);
                 var json = await response.Content.ReadAsStringAsync(cancellationToken);
+                if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                    return (null, true);
                 if (!response.IsSuccessStatusCode)
                 {
                     Console.WriteLine($"Gemini embedding error: {response.StatusCode} {Truncate(json)}");
-                    return null;
+                    return (null, false);
                 }
 
                 using var doc = JsonDocument.Parse(json);
                 var embeddings = doc.RootElement.GetProperty("embeddings");
-                if (embeddings.GetArrayLength() != texts.Length) return null;
-                return embeddings.EnumerateArray()
+                if (embeddings.GetArrayLength() != texts.Length) return (null, false);
+                return (embeddings.EnumerateArray()
                     .Select(e => e.GetProperty("values").EnumerateArray().Select(v => v.GetSingle()).ToArray())
-                    .ToArray();
+                    .ToArray(), false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Console.WriteLine($"Gemini embedding error: {ex.Message}");
-                return null;
+                return (null, false);
             }
         }
 

@@ -12,11 +12,16 @@ namespace FakeDiscountDetector.Infrastructure.Matching
         /// <summary>Wording overlap at which a pair is close enough to ask the judge.</summary>
         public double LexicalReview { get; init; } = 0.5;
 
-        /// <summary>Embedding similarity at which a pair matches without asking the judge (needs LexicalReview too).</summary>
-        public double SemanticMatch { get; init; } = 0.95;
+        /// <summary>
+        /// Embedding similarity at which a pair matches without asking the judge (needs LexicalReview too).
+        /// Off by default (1.0): measured on real names with gemini-embedding-001, different products
+        /// that pass the rules (other chair model, USB-A vs USB-C cable) scored 0.95–0.98, as high as
+        /// real matches (0.91–0.99), so meaning alone cannot decide.
+        /// </summary>
+        public double SemanticMatch { get; init; } = 1.0;
 
-        /// <summary>Embedding similarity at which a pair is close enough to ask the judge.</summary>
-        public double SemanticReview { get; init; } = 0.85;
+        /// <summary>Embedding similarity at which a pair is close enough to ask the judge. Real matches scored 0.91 and up.</summary>
+        public double SemanticReview { get; init; } = 0.90;
 
         /// <summary>When both names state a colour, they must agree. Turn off to group colours together.</summary>
         public bool ColorMustMatch { get; init; } = true;

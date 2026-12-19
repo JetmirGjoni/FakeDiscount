@@ -69,13 +69,21 @@ namespace FakeDiscountDetector.Tests
         }
 
         [Fact]
-        public void High_embedding_similarity_matches_when_wording_is_partly_shared()
+        public void High_embedding_similarity_alone_only_asks_the_judge()
         {
             var a = new[] { 1f, 0.1f, 0f };
             var b = new[] { 1f, 0.12f, 0f };
-            var r = Compare("Sony WH-1000XM5 Wireless Noise Cancelling Headphones Black",
-                            "Kufje Sony WH-1000XM5, të zeza", a, b);
-            Assert.Equal(MatchOutcome.Match, r.Outcome);
+            var r = Compare("Karrige për zyre SENSE7 Neyo, e hirtë", "Karrige për zyrë SENSE7 JUNO, e hirtë", a, b);
+            Assert.Equal(MatchOutcome.Uncertain, r.Outcome);
+        }
+
+        [Fact]
+        public void Embedding_similarity_sends_differently_worded_pairs_to_the_judge()
+        {
+            var a = new[] { 1f, 0.1f, 0f };
+            var b = new[] { 1f, 0.12f, 0f };
+            var r = Compare("Mauspad Logitech Studio Series, i hirtë", "Logitech Desk Mat Studio - keyboard and mouse pad", a, b);
+            Assert.Equal(MatchOutcome.Uncertain, r.Outcome);
         }
 
         [Fact]

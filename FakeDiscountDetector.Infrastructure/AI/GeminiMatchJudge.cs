@@ -27,7 +27,7 @@ namespace FakeDiscountDetector.Infrastructure.AI
             _http = http;
             _options = options;
             _apiKey = configuration["Gemini:ApiKey"] ?? string.Empty;
-            var model = configuration["Gemini:Model"] ?? "gemini-2.5-flash";
+            var model = configuration["Gemini:Model"] ?? "gemini-3.5-flash-lite";
             _apiUrl = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent";
         }
 
@@ -80,8 +80,7 @@ namespace FakeDiscountDetector.Infrastructure.AI
                 generationConfig = new
                 {
                     temperature = 0.0,
-                    maxOutputTokens = 5,
-                    thinkingConfig = new { thinkingBudget = 0 }
+                    maxOutputTokens = 10
                 }
             };
 
