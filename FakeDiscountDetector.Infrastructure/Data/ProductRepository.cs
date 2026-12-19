@@ -93,6 +93,33 @@ namespace FakeDiscountDetector.Infrastructure.Data
                 .ToListAsync();
         }
 
+        /// <summary>Products without their price history: matching only needs names and stores.</summary>
+        public async Task<List<Product>> GetAllProductsForMatchingAsync()
+        {
+            return await _context.Products.ToListAsync();
+        }
+
+        public async Task ResetAllGroupsAsync()
+        {
+            await _context.Products.ExecuteUpdateAsync(s => s.SetProperty(p => p.GroupId, (Guid?)null));
+            _context.ChangeTracker.Clear();
+        }
+
+        public Task SaveChangesAsync() => _context.SaveChangesAsync();
+
+        public async Task<string?> GetSettingAsync(string key)
+        {
+            return (await _context.AppSettings.FindAsync(key))?.Value;
+        }
+
+        public async Task SetSettingAsync(string key, string value)
+        {
+            var row = await _context.AppSettings.FindAsync(key);
+            if (row == null) _context.AppSettings.Add(new AppSetting { Key = key, Value = value });
+            else row.Value = value;
+            await _context.SaveChangesAsync();
+        }
+
         private IQueryable<Product> Filter(string? searchTerm, string? category)
         {
             var query = _context.Products.AsQueryable();

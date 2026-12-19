@@ -16,7 +16,10 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.AddScoped<IProductRepository, ProductRepository>();
 builder.Services.AddScoped<IDiscountAnalyzer, DiscountAnalyzer>();
 builder.Services.AddScoped<IPricePredictor, SimplePricePredictor>();
-builder.Services.AddScoped<IProductMatcher, TokenBasedProductMatcher>();
+builder.Services.AddSingleton(FakeDiscountDetector.Infrastructure.Matching.MatchingOptions.From(builder.Configuration));
+builder.Services.AddSingleton<IProductMatcher, FakeDiscountDetector.Infrastructure.Matching.ProductMatcher>();
+builder.Services.AddScoped<ITextEmbeddingService, GeminiEmbeddingService>();
+builder.Services.AddScoped<IProductMatchJudge, GeminiMatchJudge>();
 
 
 builder.Services.AddHttpClient();
@@ -50,6 +53,7 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.EnsureCreated();
+    db.EnsureMatchingTables();
     db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
 
 

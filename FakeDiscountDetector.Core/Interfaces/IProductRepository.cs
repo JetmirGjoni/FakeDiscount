@@ -19,5 +19,12 @@ namespace FakeDiscountDetector.Core.Interfaces
         Task<List<Product>> GetProductsAsync(string? searchTerm, int pageIndex, int pageSize, string? category = null);
         Task<int> GetTotalCountAsync(string? searchTerm, string? category = null);
         Task<List<Product>> GetProductsInGroupAsync(Guid groupId, int excludeProductId);
+
+        // Matching
+        Task<List<Product>> GetAllProductsForMatchingAsync();
+        Task ResetAllGroupsAsync();
+        Task SaveChangesAsync();
+        Task<string?> GetSettingAsync(string key);
+        Task SetSettingAsync(string key, string value);
     }
 }

@@ -31,7 +31,10 @@ var host = Host.CreateDefaultBuilder(args)
 
         services.AddScoped<IProductRepository, ProductRepository>();
         services.AddScoped<IDiscountAnalyzer, DiscountAnalyzer>();
-        services.AddScoped<IProductMatcher, TokenBasedProductMatcher>();
+        services.AddSingleton(FakeDiscountDetector.Infrastructure.Matching.MatchingOptions.From(hostContext.Configuration));
+        services.AddSingleton<IProductMatcher, FakeDiscountDetector.Infrastructure.Matching.ProductMatcher>();
+        services.AddScoped<ITextEmbeddingService, GeminiEmbeddingService>();
+        services.AddScoped<IProductMatchJudge, GeminiMatchJudge>();
 
         // AI Services
         services.AddHttpClient();
@@ -51,6 +54,7 @@ using (var scope = host.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.EnsureCreated();
+    db.EnsureMatchingTables();
 }
 
 await host.RunAsync();
