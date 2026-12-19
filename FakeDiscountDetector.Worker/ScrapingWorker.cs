@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FakeDiscountDetector.Core.Configurations;
 using FakeDiscountDetector.Core.Interfaces;
+using FakeDiscountDetector.Infrastructure.Data;
 using FakeDiscountDetector.Infrastructure.Scraping;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -14,21 +15,18 @@ namespace FakeDiscountDetector.Worker
 
     public partial class ScrapingWorker(ILogger<ScrapingWorker> logger, IServiceProvider serviceProvider, IMessageQueueService queueService) : BackgroundService
     {
-        protected override Task ExecuteAsync(CancellationToken stoppingToken)
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             logger.LogInformation("ScrapingWorker: Waiting for tasks...");
 
-
-            var task = Task.Run(async () =>
+            // Yield first so host startup (and the other hosted services) isn't blocked,
+            // then await the consumer so its failures are observed instead of being lost.
+            await Task.Yield();
+            await queueService.ConsumeScrapingTasksAsync(async (config) =>
             {
-                await queueService.ConsumeScrapingTasksAsync(async (config) =>
-                {
-                    logger.LogInformation("Received task for {Store}", config.Name);
-                    await ProcessScrapingTask(config);
-                }, stoppingToken);
+                logger.LogInformation("Received task for {Store}", config.Name);
+                await ProcessScrapingTask(config);
             }, stoppingToken);
-
-            return Task.CompletedTask;
         }
 
         private async Task ProcessScrapingTask(ScraperConfig config)
@@ -38,6 +36,7 @@ namespace FakeDiscountDetector.Worker
                 var repository = scope.ServiceProvider.GetRequiredService<IProductRepository>();
                 var analyzer = scope.ServiceProvider.GetRequiredService<IDiscountAnalyzer>();
                 var classifier = scope.ServiceProvider.GetRequiredService<IProductClassifier>();
+                var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
                 // Instantiate the scraper dynamically
                 var scraper = new GenericConfigurableScraper(config);
@@ -84,49 +83,68 @@ namespace FakeDiscountDetector.Worker
                     {
                         var product = products[i];
                         logger.LogInformation("Processing product {Index}/{Total}: {Name}", i + 1, products.Count, product.Name);
-
-                        var existingProduct = await repository.GetProductByUrlAsync(product.Url);
-                        if (existingProduct == null)
+                        try
                         {
-                            logger.LogInformation("Product not found in DB. Predicting category...");
-                            product.Category = await classifier.PredictCategoryAsync(product);
 
-                            logger.LogInformation("Adding new product to DB...");
-                            await repository.AddProductAsync(product);
-                            LogAddedNewProduct(logger, product.Name, product.Category);
+                            var existingProduct = await repository.GetProductByUrlAsync(product.Url);
+                            if (existingProduct == null)
+                            {
+                                logger.LogInformation("Product not found in DB. Predicting category...");
+                                product.Category = await classifier.PredictCategoryAsync(product);
+
+                                logger.LogInformation("Adding new product to DB...");
+                                await repository.AddProductAsync(product);
+                                LogAddedNewProduct(logger, product.Name, product.Category);
+                            }
+                            else
+                            {
+                                logger.LogInformation("Product exists (ID: {Id}). Processing price history...", existingProduct.Id);
+
+                                // Check for reclassification need
+                                if (string.IsNullOrEmpty(existingProduct.Category) || existingProduct.Category == "Uncategorized")
+                                {
+                                    logger.LogInformation("Product category is '{Category}'. Re-classifying...", existingProduct.Category ?? "null");
+                                    existingProduct.Category = await classifier.PredictCategoryAsync(product);
+                                    await repository.UpdateProductAsync(existingProduct);
+                                    logger.LogInformation("Product updated with new category: {Category}", existingProduct.Category);
+                                }
+
+                                var latestPrice = product.PriceHistory.FirstOrDefault();
+                                var previous = existingProduct.PriceHistory.OrderByDescending(p => p.Timestamp).FirstOrDefault();
+                                // Scrapes run every 3h; only store an unchanged price once a day so history doesn't balloon.
+                                bool unchanged = previous != null && latestPrice != null
+                                    && previous.Price == latestPrice.Price
+                                    && previous.OriginalPrice == latestPrice.OriginalPrice
+                                    && latestPrice.Timestamp - previous.Timestamp < TimeSpan.FromHours(24);
+                                if (unchanged)
+                                {
+                                    logger.LogInformation("Price unchanged for {Name}; skipping record.", product.Name);
+                                }
+                                else if (latestPrice != null)
+                                {
+                                    latestPrice.ProductId = existingProduct.Id;
+
+                                    logger.LogInformation("Adding price record to DB...");
+                                    await repository.AddPriceRecordAsync(latestPrice);
+                                    logger.LogInformation("Price record added.");
+
+                                    var isFake = analyzer.IsFakeDiscount(existingProduct, latestPrice.Price, latestPrice.OriginalPrice);
+                                    if (isFake)
+                                    {
+                                        LogPotentialFakeDiscount(logger, product.Name, latestPrice.Price, latestPrice.OriginalPrice);
+                                    }
+                                    else
+                                    {
+                                        LogPriceUpdate(logger, product.Name, latestPrice.Price);
+                                    }
+                                }
+                            }
                         }
-                        else
+                        catch (Exception ex)
                         {
-                            logger.LogInformation("Product exists (ID: {Id}). Processing price history...", existingProduct.Id);
-
-                            // Check for reclassification need
-                            if (string.IsNullOrEmpty(existingProduct.Category) || existingProduct.Category == "Other" || existingProduct.Category == "Uncategorized")
-                            {
-                                logger.LogInformation("Product category is '{Category}'. Re-classifying...", existingProduct.Category ?? "null");
-                                existingProduct.Category = await classifier.PredictCategoryAsync(product);
-                                await repository.UpdateProductAsync(existingProduct);
-                                logger.LogInformation("Product updated with new category: {Category}", existingProduct.Category);
-                            }
-
-                            var latestPrice = product.PriceHistory.FirstOrDefault();
-                            if (latestPrice != null)
-                            {
-                                latestPrice.ProductId = existingProduct.Id;
-
-                                logger.LogInformation("Adding price record to DB...");
-                                await repository.AddPriceRecordAsync(latestPrice);
-                                logger.LogInformation("Price record added.");
-
-                                var isFake = analyzer.IsFakeDiscount(existingProduct, latestPrice.Price, latestPrice.OriginalPrice);
-                                if (isFake)
-                                {
-                                    LogPotentialFakeDiscount(logger, product.Name, latestPrice.Price, latestPrice.OriginalPrice);
-                                }
-                                else
-                                {
-                                    LogPriceUpdate(logger, product.Name, latestPrice.Price);
-                                }
-                            }
+                            // One bad product must not abort the rest of the store's batch.
+                            logger.LogError(ex, "Failed to save product {Name} ({Url})", product.Name, product.Url);
+                            dbContext.ChangeTracker.Clear();
                         }
                         logger.LogInformation("Finished processing product {Index}", i + 1);
                     }

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Threading;
 using System.Linq;
 using System.Threading.Tasks;
 using FakeDiscountDetector.Core.Entities;
@@ -15,17 +17,38 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
     {
         private readonly ScraperConfig _config;
 
+        private static readonly SemaphoreSlim BrowserDownloadLock = new(1, 1);
+        private static bool _browserDownloaded;
+
         public GenericConfigurableScraper(ScraperConfig config)
         {
             _config = config;
+        }
+
+        // Downloading Chromium is slow; do it once per process, not once per scrape task.
+        private static async Task EnsureBrowserAsync()
+        {
+            if (_browserDownloaded) return;
+            await BrowserDownloadLock.WaitAsync();
+            try
+            {
+                if (!_browserDownloaded)
+                {
+                    await new BrowserFetcher().DownloadAsync();
+                    _browserDownloaded = true;
+                }
+            }
+            finally
+            {
+                BrowserDownloadLock.Release();
+            }
         }
 
         public async Task<List<string>> DiscoverCategoriesAsync()
         {
             if (string.IsNullOrEmpty(_config.CategorySelector)) return new List<string>();
 
-            var browserFetcher = new BrowserFetcher();
-            await browserFetcher.DownloadAsync();
+            await EnsureBrowserAsync();
 
             var launchOptions = new LaunchOptions
             {
@@ -66,8 +89,7 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
         {
             var products = new List<Product>();
 
-            var browserFetcher = new BrowserFetcher();
-            await browserFetcher.DownloadAsync();
+            await EnsureBrowserAsync();
 
             var launchOptions = new LaunchOptions
             {
@@ -166,7 +188,9 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
                 Console.WriteLine($"[{_config.Name}] Error scraping: {ex.Message}");
                 try
                 {
-                    await page.ScreenshotAsync($"/Users/src/Desktop/FakeDiscount/debug_{_config.Name}.png");
+                    var screenshotPath = Path.Combine(Path.GetTempPath(), $"fakediscount_debug_{_config.Name}.png");
+                    await page.ScreenshotAsync(screenshotPath);
+                    Console.WriteLine($"[{_config.Name}] Saved debug screenshot to {screenshotPath}");
                 }
                 catch { }
             }
@@ -207,7 +231,7 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
 
                         return {
                             Name: nameEl.textContent.trim(),
-                            Url: nameEl.tagName === 'A' ? nameEl.href : (item.querySelector('a')?.href || window.location.href),
+                            Url: nameEl.tagName === 'A' ? nameEl.href : (nameEl.closest('a')?.href || item.querySelector('a')?.href || ''),
                             Price: priceEl.textContent.trim(),
                             OldPrice: oldPriceEl ? oldPriceEl.textContent.trim() : '',
                             ImageUrl: imgEl ? (imgEl.tagName === 'IMG' ? imgEl.src : imgEl.getAttribute('data-src') || imgEl.src) : ''
@@ -240,9 +264,10 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
             }
         }
 
-        private Product MapToProduct(ProductDto dto)
+        private Product? MapToProduct(ProductDto dto)
         {
-            if (string.IsNullOrEmpty(dto.Name) || string.IsNullOrEmpty(dto.Price)) return null;
+            // A product without its own URL can't be tracked: Url is the unique key in the DB.
+            if (string.IsNullOrEmpty(dto.Name) || string.IsNullOrEmpty(dto.Price) || string.IsNullOrEmpty(dto.Url)) return null;
 
             var price = ParsePrice(dto.Price);
             if (price == null) return null;
@@ -268,7 +293,7 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
             {
                 Name = dto.Name,
                 Url = productUrl,
-                ImageUrl = dto.ImageUrl,
+                ImageUrl = dto.ImageUrl ?? string.Empty,
                 StoreName = _config.Name,
                 Source = _config.TargetUrl ?? _config.BaseUrl,
                 PriceHistory = new List<PriceRecord>

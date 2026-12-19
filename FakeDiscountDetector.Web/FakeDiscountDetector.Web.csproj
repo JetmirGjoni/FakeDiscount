@@ -17,6 +17,8 @@
     <TargetFramework>net9.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Shared with the Worker so one `dotnet user-secrets set Gemini:ApiKey ...` serves both -->
+    <UserSecretsId>dotnet-FakeDiscountDetector.Worker-082f1eab-ba4a-4a5d-89ef-889199539cdb</UserSecretsId>
   </PropertyGroup>
 
 </Project>

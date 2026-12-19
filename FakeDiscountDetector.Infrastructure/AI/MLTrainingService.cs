@@ -38,6 +38,17 @@ namespace FakeDiscountDetector.Infrastructure.AI
         private readonly MLContext _mlContext;
         private readonly string _modelPath;
 
+        private static readonly object CsvLock = new();
+
+        /// <summary>
+        /// The shared training CSV at the repository root. Both apps are started from their
+        /// project folder (dotnet run), so it is one level up from the working directory.
+        /// </summary>
+        public static string DefaultCsvPath =>
+            Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "training_data.csv"));
+
+        public string ModelPath => _modelPath;
+
         public MLTrainingService()
         {
             _mlContext = new MLContext(seed: 0);
@@ -74,11 +85,17 @@ namespace FakeDiscountDetector.Infrastructure.AI
         {
 
 
-            var csvPath = Path.Combine(AppContext.BaseDirectory, "training_data.csv");
-            var line = $"{product.Name},{product.StoreName},{product.PriceHistory.LastOrDefault()?.Price},{category}";
+            var price = product.PriceHistory.OrderByDescending(p => p.Timestamp).FirstOrDefault()?.Price ?? 0;
+            var line = string.Join(",",
+                CsvEscape(product.Name),
+                CsvEscape(product.StoreName),
+                price.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                CsvEscape(category));
 
-           
-            File.AppendAllLines(csvPath, new[] { line });
+            lock (CsvLock)
+            {
+                File.AppendAllLines(DefaultCsvPath, new[] { line });
+            }
 
             return Task.CompletedTask;
         }
@@ -120,6 +137,16 @@ namespace FakeDiscountDetector.Infrastructure.AI
             return entries;
         }
 
+        private static string CsvEscape(string value)
+        {
+            value ??= string.Empty;
+            // Newlines would break the one-record-per-line reader, so flatten them.
+            value = value.Replace("\r", " ").Replace("\n", " ");
+            return value.Contains(',') || value.Contains('"')
+                ? "\"" + value.Replace("\"", "\"\"") + "\""
+                : value;
+        }
+
         private string[] ParseCsvLine(string line)
         {
             var fields = new List<string>();
@@ -132,7 +159,15 @@ namespace FakeDiscountDetector.Infrastructure.AI
 
                 if (c == '"')
                 {
-                    inQuotes = !inQuotes;
+                    if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        currentField.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = !inQuotes;
+                    }
                 }
                 else if (c == ',' && !inQuotes)
                 {

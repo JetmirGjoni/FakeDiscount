@@ -55,9 +55,12 @@ using (var scope = app.Services.CreateScope())
 
     // trajnimi modelit 
     var trainingService = scope.ServiceProvider.GetRequiredService<ITrainingService>() as MLTrainingService;
-    if (trainingService != null)
+    var csvPath = MLTrainingService.DefaultCsvPath;
+    // Retrain only when the training data changed since the model was last written.
+    if (trainingService != null && File.Exists(csvPath) &&
+        (!File.Exists(trainingService.ModelPath) ||
+         File.GetLastWriteTimeUtc(csvPath) > File.GetLastWriteTimeUtc(trainingService.ModelPath)))
     {
-        var csvPath = Path.Combine(Directory.GetCurrentDirectory(), "..", "training_data.csv");
         var entries = await trainingService.LoadFromCsvAsync(csvPath);
         if (entries.Any())
         {

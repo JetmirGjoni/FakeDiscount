@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using FakeDiscountDetector.Core.Entities;
@@ -15,7 +16,8 @@ namespace FakeDiscountDetector.Core.Interfaces
         Task<List<Product>> GetUngroupedProductsAsync();
 
         // Search ,Pagination
-        Task<List<Product>> GetProductsAsync(string? searchTerm, int pageIndex, int pageSize);
-        Task<int> GetTotalCountAsync(string? searchTerm);
+        Task<List<Product>> GetProductsAsync(string? searchTerm, int pageIndex, int pageSize, string? category = null);
+        Task<int> GetTotalCountAsync(string? searchTerm, string? category = null);
+        Task<List<Product>> GetProductsInGroupAsync(Guid groupId, int excludeProductId);
     }
 }

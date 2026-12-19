@@ -9,6 +9,6 @@ namespace FakeDiscountDetector.Core.Interfaces
         double CalculateSimilarity(Product productA, Product productB);
 
 
-        bool AreMatch(Product productA, Product productB, double threshold = 0.8);
+        bool AreMatch(Product productA, Product productB, double threshold = 0.6);
     }
 }

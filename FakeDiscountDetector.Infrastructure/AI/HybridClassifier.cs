@@ -34,14 +34,13 @@ namespace FakeDiscountDetector.Infrastructure.AI
 
             var fallbackCategory = await _fallbackClassifier.PredictCategoryAsync(product);
 
-            if (fallbackCategory != "Unknown" && !fallbackCategory.Contains("Error"))
+            if (fallbackCategory != GeminiFallbackService.Unknown)
             {
-
                 await _trainingService.AddTrainingExampleAsync(product, fallbackCategory);
                 return fallbackCategory;
             }
 
-            return category != "Unknown" ? category : "Uncategorized";
+            return category != "Unknown" && !string.IsNullOrEmpty(category) ? category : "Uncategorized";
         }
 
         public async Task<(string Category, float Confidence)> PredictCategoryWithConfidenceAsync(Product product)
@@ -55,9 +54,8 @@ namespace FakeDiscountDetector.Infrastructure.AI
 
 
             var fallbackCategory = await _fallbackClassifier.PredictCategoryAsync(product);
-            if (fallbackCategory != "Unknown" && !fallbackCategory.Contains("Error"))
+            if (fallbackCategory != GeminiFallbackService.Unknown)
             {
-
                 await _trainingService.AddTrainingExampleAsync(product, fallbackCategory);
                 return (fallbackCategory, 1.0f); 
             }

@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using FakeDiscountDetector.Core.Entities;
 using FakeDiscountDetector.Core.Interfaces;
@@ -30,7 +32,12 @@ namespace FakeDiscountDetector.Infrastructure.Data
 
         public async Task UpdateProductAsync(Product product)
         {
-            _context.Products.Update(product);
+            // Tracked entities are change-detected already; Update() would mark the whole
+            // graph (every price record) as modified and rewrite it.
+            if (_context.Entry(product).State == EntityState.Detached)
+            {
+                _context.Products.Update(product);
+            }
             await _context.SaveChangesAsync();
         }
 
@@ -61,14 +68,9 @@ namespace FakeDiscountDetector.Infrastructure.Data
                 .ToListAsync();
         }
 
-        public async Task<List<Product>> GetProductsAsync(string? searchTerm, int pageIndex, int pageSize)
+        public async Task<List<Product>> GetProductsAsync(string? searchTerm, int pageIndex, int pageSize, string? category = null)
         {
-            var query = _context.Products.AsQueryable();
-
-            if (!string.IsNullOrWhiteSpace(searchTerm))
-            {
-                query = query.Where(p => p.Name.ToLower().Contains(searchTerm.ToLower()));
-            }
+            var query = Filter(searchTerm, category);
 
             return await query
                 .OrderByDescending(p => p.Id) // Show newest first
@@ -78,16 +80,35 @@ namespace FakeDiscountDetector.Infrastructure.Data
                 .ToListAsync();
         }
 
-        public async Task<int> GetTotalCountAsync(string? searchTerm)
+        public async Task<int> GetTotalCountAsync(string? searchTerm, string? category = null)
+        {
+            return await Filter(searchTerm, category).CountAsync();
+        }
+
+        public async Task<List<Product>> GetProductsInGroupAsync(Guid groupId, int excludeProductId)
+        {
+            return await _context.Products
+                .Where(p => p.GroupId == groupId && p.Id != excludeProductId)
+                .Include(p => p.PriceHistory)
+                .ToListAsync();
+        }
+
+        private IQueryable<Product> Filter(string? searchTerm, string? category)
         {
             var query = _context.Products.AsQueryable();
 
             if (!string.IsNullOrWhiteSpace(searchTerm))
             {
-                query = query.Where(p => p.Name.ToLower().Contains(searchTerm.ToLower()));
+                var term = searchTerm.ToLower();
+                query = query.Where(p => p.Name.ToLower().Contains(term));
             }
 
-            return await query.CountAsync();
+            if (!string.IsNullOrWhiteSpace(category))
+            {
+                query = query.Where(p => p.Category == category);
+            }
+
+            return query;
         }
     }
 }

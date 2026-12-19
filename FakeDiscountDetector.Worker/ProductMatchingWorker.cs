@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,33 +33,49 @@ namespace FakeDiscountDetector.Worker
                     var matcher = scope.ServiceProvider.GetRequiredService<IProductMatcher>();
 
                     var ungroupedProducts = await repository.GetUngroupedProductsAsync();
-                    var allProducts = await repository.GetAllProductsAsync(); // In a real app, we might optimize this
+                    var allProducts = await repository.GetAllProductsAsync();
 
+                    // group id -> stores already in it, so a group holds at most one listing per store
+                    var groups = allProducts
+                        .Where(p => p.GroupId != null)
+                        .GroupBy(p => p.GroupId!.Value)
+                        .ToDictionary(g => g.Key, g => g.ToList());
+
+                    int matched = 0;
                     foreach (var product in ungroupedProducts)
                     {
-                        bool matchFound = false;
+                        if (stoppingToken.IsCancellationRequested) break;
 
-                        // Try to find a match in existing groups
-                        foreach (var candidate in allProducts.Where(p => p.GroupId != null && p.Id != product.Id))
+                        Guid? matchGroup = null;
+                        foreach (var (groupId, members) in groups)
                         {
-                            if (matcher.AreMatch(product, candidate))
+                            if (members.Any(m => m.StoreName == product.StoreName)) continue;
+                            if (members.Any(m => matcher.AreMatch(product, m)))
                             {
-                                product.GroupId = candidate.GroupId;
-                                await repository.UpdateProductAsync(product);
-                                _logger.LogInformation($"Matched {product.Name} with {candidate.Name} (Group: {candidate.GroupId})");
-                                matchFound = true;
+                                matchGroup = groupId;
                                 break;
                             }
                         }
 
-                        if (!matchFound)
+                        if (matchGroup != null)
                         {
-                            // Create a new group for this product
-                            product.GroupId = Guid.NewGuid();
-                            await repository.UpdateProductAsync(product);
-                            _logger.LogInformation($"Created new group {product.GroupId} for {product.Name}");
+                            product.GroupId = matchGroup;
+                            matched++;
                         }
+                        else
+                        {
+                            product.GroupId = Guid.NewGuid();
+                        }
+
+                        if (!groups.TryGetValue(product.GroupId.Value, out var list))
+                            groups[product.GroupId.Value] = list = new List<FakeDiscountDetector.Core.Entities.Product>();
+                        list.Add(product);
+
+                        await repository.UpdateProductAsync(product);
                     }
+
+                    _logger.LogInformation("ProductMatchingWorker: grouped {Count} products, {Matched} matched across stores.",
+                        ungroupedProducts.Count, matched);
                 }
 
                 await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken); // Run every 5 minutes

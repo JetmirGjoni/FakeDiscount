@@ -8,6 +8,17 @@ This project has two main components:
 
 - .NET 9.0 SDK
 
+## Gemini API key (optional)
+
+Products the local ML model can't classify confidently are sent to Gemini. The key is never stored in the repo; set it once with user-secrets (shared by the Web and Worker projects):
+
+```bash
+cd FakeDiscountDetector.Web
+dotnet user-secrets set "Gemini:ApiKey" "<your key>"
+```
+
+Without a key those products are saved as "Uncategorized". You can also set `Gemini:Model` (default `gemini-2.5-flash`).
+
 ## How to Run
 
 You need to run both the Web application and the Worker service. It is recommended to run them in separate terminal windows. Kill the pprocesses after stoping the app.
@@ -21,7 +32,7 @@ cd FakeDiscountDetector.Web
 dotnet run
 ```
 
-The application will be available at `http://localhost:5000` (or the port shown in the output).
+The application will be available at `http://localhost:5171` (or the port shown in the output).
 This will also create the SQLite database `fakediscount.db` if it doesn't exist.
 
 ### 2. Run the Worker Service

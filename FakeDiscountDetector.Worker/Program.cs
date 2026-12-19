@@ -42,7 +42,7 @@ var host = Host.CreateDefaultBuilder(args)
 
         services.AddHostedService<ScrapingWorker>();
         services.AddHostedService<SchedulingWorker>();  // Publisher
-        // services.AddHostedService<ProductMatchingWorker>(); // Can keep or remove depending on verifying scraping only
+        services.AddHostedService<ProductMatchingWorker>();
     })
     .Build();
 
@@ -52,7 +52,5 @@ using (var scope = host.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.EnsureCreated();
 }
-
-// await host.RunAsync();
 
 await host.RunAsync();

@@ -27,43 +27,21 @@ public class HomeController : Controller
         int pageSize = 36;
         int pageIndex = pageNumber ?? 1;
 
-        // Defined category list per user requirement
-        var allCategories = new List<string> {
-            "Smartphone", "Audio", "Laptop", "Tablet", "Smartwatch", "Monitor", "TV",
-            "Computer Accessories", "Networking", "Gaming Console", "Gaming Accessories",
-            "Camera", "Smart Home", "Storage", "Other"
-        };
-
         // Defined store list per user requirement (from scrapers.json)
         var allStores = new List<string> {
             "AmazonDE", "AztechOnline", "ButonKS", "eBaa", "Foleja", "Gjirafa50",
             "GjirafaMall", "NeptunKS", "ShopAz", "TopShopKS"
         };
-
-        // We sort them for display
-        allCategories.Sort();
         allStores.Sort();
 
-        ViewBag.Categories = allCategories;
         ViewBag.Stores = allStores;
         ViewBag.CurrentCategory = category;
 
-       
-
-        var products = await _repository.GetProductsAsync(searchString, 1, 10000); 
-
-        if (!string.IsNullOrEmpty(category))
-        {
-            products = products.Where(p => p.Category == category).ToList();
-        }
-
-        var totalCount = products.Count;
-
-     
-        var pagedProducts = products
-            .Skip((pageIndex - 1) * pageSize)
-            .Take(pageSize)
-            .ToList();
+        // Filter and page in the database instead of loading every product.
+        var totalCount = await _repository.GetTotalCountAsync(searchString, category);
+        var totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)pageSize));
+        pageIndex = Math.Clamp(pageIndex, 1, totalPages);
+        var pagedProducts = await _repository.GetProductsAsync(searchString, pageIndex, pageSize, category);
 
         var paginatedList = new PaginatedList<Product>(pagedProducts, totalCount, pageIndex, pageSize);
 
@@ -77,23 +55,9 @@ public class HomeController : Controller
             }
         }
 
-       
-        foreach (var product in pagedProducts)
-        {
-            if (string.IsNullOrEmpty(product.Category) || product.Category == "Uncategorized")
-            {
-                try
-                {
-                    product.Category = await _classifier.PredictCategoryAsync(product);
-                    await _repository.UpdateProductAsync(product);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, $"Error classifying product {product.Name}");
-                    product.Category = "Uncategorized";
-                }
-            }
-        }
+        // Classification is no longer done here: calling the classifier (and Gemini) for every
+        // uncategorized product on the page made page loads slow. The worker classifies products
+        // as it scrapes them, and the "Classify" button on each card does it on demand.
 
         ViewBag.FakeDiscounts = fakeDiscounts;
         ViewData["CurrentFilter"] = searchString;
@@ -106,12 +70,11 @@ public class HomeController : Controller
                 Product = p,
                 LatestPrice = p.PriceHistory.OrderByDescending(ph => ph.Timestamp).FirstOrDefault()
             })
-            .Where(x => x.LatestPrice != null && x.LatestPrice.OriginalPrice.HasValue && x.LatestPrice.OriginalPrice > x.LatestPrice.Price)
+            .Where(x => x.LatestPrice?.OriginalPrice is decimal op && op > x.LatestPrice.Price)
             .Select(x => new
             {
                 x.Product,
-                x.LatestPrice,
-                DiscountPercentage = (x.LatestPrice.OriginalPrice.Value - x.LatestPrice.Price) / x.LatestPrice.OriginalPrice.Value
+                DiscountPercentage = (x.LatestPrice!.OriginalPrice!.Value - x.LatestPrice.Price) / x.LatestPrice.OriginalPrice.Value
             })
             .OrderByDescending(x => x.DiscountPercentage)
             .Take(5)

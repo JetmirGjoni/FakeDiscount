@@ -183,7 +183,8 @@
             <li class="page-item @(!Model.HasPreviousPage ? "disabled" : "")">
                 <a class="page-link" asp-action="Index" 
                    asp-route-pageNumber="@(Model.PageIndex - 1)"
-                   asp-route-searchString="@ViewData["CurrentFilter"]">Previous</a>
+                   asp-route-searchString="@ViewData["CurrentFilter"]"
+                   asp-route-category="@ViewBag.CurrentCategory">Previous</a>
             </li>
 
             @for (int i = 1; i <= Model.TotalPages; i++)
@@ -194,7 +195,8 @@
                                      <li class="page-item @(i == Model.PageIndex ? "active" : "")">
                                         <a class="page-link" asp-action="Index" 
                                            asp-route-pageNumber="@i"
-                                           asp-route-searchString="@ViewData["CurrentFilter"]">@i</a>
+                                           asp-route-searchString="@ViewData["CurrentFilter"]"
+                   asp-route-category="@ViewBag.CurrentCategory">@i</a>
                                     </li>
                 }
                 else if (i == Model.PageIndex - 3 || i == Model.PageIndex + 3)
@@ -208,7 +210,8 @@
             <li class="page-item @(!Model.HasNextPage ? "disabled" : "")">
                 <a class="page-link" asp-action="Index" 
                    asp-route-pageNumber="@(Model.PageIndex + 1)"
-                   asp-route-searchString="@ViewData["CurrentFilter"]">Next</a>
+                   asp-route-searchString="@ViewData["CurrentFilter"]"
+                   asp-route-category="@ViewBag.CurrentCategory">Next</a>
             </li>
         </ul>
     </nav>

@@ -44,15 +44,9 @@ namespace FakeDiscountDetector.Web.Controllers
 
             var prediction = await _pricePredictor.PredictNextPriceAsync(product);
 
-            var allProducts = await _repository.GetAllProductsAsync();
-            var competitors = new List<Product>();
-
-            if (product.GroupId != null)
-            {
-                competitors = allProducts
-                    .Where(p => p.GroupId == product.GroupId && p.Id != product.Id)
-                    .ToList();
-            }
+            var competitors = product.GroupId != null
+                ? await _repository.GetProductsInGroupAsync(product.GroupId.Value, product.Id)
+                : new List<Product>();
 
             var viewModel = new ProductDetailsViewModel
             {
