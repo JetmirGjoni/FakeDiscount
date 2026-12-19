@@ -85,14 +85,26 @@ namespace FakeDiscountDetector.Worker
                             {
                                 logger.LogInformation("Product exists (ID: {Id}). Processing price history...", existingProduct.Id);
 
+                                bool changed = false;
+
                                 // Check for reclassification need
                                 if (string.IsNullOrEmpty(existingProduct.Category) || existingProduct.Category == "Uncategorized")
                                 {
                                     logger.LogInformation("Product category is '{Category}'. Re-classifying...", existingProduct.Category ?? "null");
                                     existingProduct.Category = await classifier.PredictCategoryAsync(product);
-                                    await repository.UpdateProductAsync(existingProduct);
+                                    changed = true;
                                     logger.LogInformation("Product updated with new category: {Category}", existingProduct.Category);
                                 }
+
+                                // Stores move and rename their images, so the link saved when the product was
+                                // first seen goes stale. Keep the one from the latest scrape.
+                                if (IsUsableImageUrl(product.ImageUrl) && product.ImageUrl != existingProduct.ImageUrl)
+                                {
+                                    existingProduct.ImageUrl = product.ImageUrl;
+                                    changed = true;
+                                }
+
+                                if (changed) await repository.UpdateProductAsync(existingProduct);
 
                                 var latestPrice = product.PriceHistory.FirstOrDefault();
                                 var previous = existingProduct.PriceHistory.OrderByDescending(p => p.Timestamp).FirstOrDefault();
@@ -142,6 +154,12 @@ namespace FakeDiscountDetector.Worker
                 }
             }
         }
+
+        /// <summary>A real image link: not empty, not an inline placeholder, not a brand-logo swatch.</summary>
+        internal static bool IsUsableImageUrl(string? url) =>
+            !string.IsNullOrWhiteSpace(url)
+            && url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            && !url.Contains("/feature_variant/", StringComparison.OrdinalIgnoreCase);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Worker running at: {time}")]
         static partial void LogWorkerRunning(ILogger logger, DateTimeOffset time);

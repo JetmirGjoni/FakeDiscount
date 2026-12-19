@@ -136,6 +136,6 @@
         "PriceCulture": "en-US",
         "PriceMultiplier": 0.01,
         "OldPriceSelector": ".ty-list-price",
-        "ImageSelector": ".ty-pict"
+        "ImageSelector": "img[id^='det_img_'] || img.ty-pict:not([src*='feature_variant'])"
     }
 ]

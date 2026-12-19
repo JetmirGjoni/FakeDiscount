@@ -6,6 +6,30 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>@ViewData["Title"] - FakeDiscountDetector.Web</title>
     <script type="importmap"></script>
+    <script>
+        // Store image links go stale (moved or deleted images). Show a neutral placeholder
+        // instead of a broken-image icon. Runs in <head> so it catches errors from the first image on.
+        (function () {
+            var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">' +
+                '<rect width="200" height="200" fill="#f1f3f5"/>' +
+                '<path d="M70 125l22-28 16 20 12-14 20 22z" fill="#ced4da"/>' +
+                '<circle cx="125" cy="80" r="9" fill="#ced4da"/>' +
+                '<text x="100" y="160" font-family="sans-serif" font-size="14" fill="#868e96" text-anchor="middle">No image</text></svg>';
+            var placeholder = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+            document.addEventListener('error', function (e) {
+                var img = e.target;
+                if (img.tagName === 'IMG' && img.src !== placeholder) {
+                    img.src = placeholder;
+                }
+            }, true);
+            // An empty src never loads or errors in some browsers: fill those in too.
+            document.addEventListener('DOMContentLoaded', function () {
+                document.querySelectorAll('img').forEach(function (img) {
+                    if (!img.getAttribute('src')) img.src = placeholder;
+                });
+            });
+        })();
+    </script>
     <link rel="stylesheet" href="~/lib/bootstrap/dist/css/bootstrap.min.css" />
     <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
     <link rel="stylesheet" href="~/FakeDiscountDetector.Web.styles.css" asp-append-version="true" />

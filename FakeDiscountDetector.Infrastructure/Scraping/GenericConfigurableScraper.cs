@@ -470,6 +470,15 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
                     const imageSelector = getItem(config, 'ImageSelector');
 
                     // 'A || B' means: use A if the item has it, else B (e.g. a sale price, else the regular price).
+                    const imageUrlOf = (el) => {
+                        const img = el.tagName === 'IMG' ? el : (el.querySelector('img') || el);
+                        const lazy = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('data-original');
+                        const src = img.currentSrc || img.src || '';
+                        const placeholder = !src || src.startsWith('data:') || /blank|placeholder|loading|spacer/i.test(src);
+                        const url = (lazy && placeholder) ? new URL(lazy, location.href).href : (src || (lazy ? new URL(lazy, location.href).href : ''));
+                        return url.startsWith('http') ? url : '';
+                    };
+
                     const pick = (item, sel) => {
                         if (!sel) return null;
                         for (const s of sel.split('||')) {
@@ -495,7 +504,8 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
                             Url: nameEl.tagName === 'A' ? nameEl.href : (nameEl.closest('a')?.href || item.querySelector('a')?.href || ''),
                             Price: priceEl.textContent.trim(),
                             OldPrice: oldPriceEl ? oldPriceEl.textContent.trim() : '',
-                            ImageUrl: imgEl ? (imgEl.tagName === 'IMG' ? imgEl.src : imgEl.getAttribute('data-src') || imgEl.src) : ''
+                            // Lazy-loaded images keep the real link in data-src until scrolled into view.
+                            ImageUrl: imgEl ? imageUrlOf(imgEl) : ''
                         };
                     }).filter(x => x !== null);
                     if (missing > 0) console.log(`[Browser] ${missing} of ${items.length} items had no name or price element`);
