@@ -29,7 +29,7 @@ public class HomeController : Controller
 
         // Defined store list per user requirement (from scrapers.json)
         var allStores = new List<string> {
-            "AmazonDE", "AztechOnline", "ButonKS", "eBaa", "Foleja", "Gjirafa50",
+            "AztechOnline", "ButonKS", "eBaa", "Foleja", "Gjirafa50",
             "GjirafaMall", "NeptunKS", "ShopAz", "TopShopKS"
         };
         allStores.Sort();

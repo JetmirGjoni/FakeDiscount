@@ -50,25 +50,10 @@ namespace FakeDiscountDetector.Worker
                         var categories = await scraper.DiscoverCategoriesAsync();
                         foreach (var categoryUrl in categories)
                         {
-                            var subTaskConfig = new ScraperConfig
-                            {
-                                Name = config.Name,
-                                BaseUrl = config.BaseUrl,
-                                TargetUrl = categoryUrl,
-                                CategorySelector = null, // Important: prevent infinite loop
-                                ItemSelector = config.ItemSelector,
-                                NameSelector = config.NameSelector,
-                                PriceSelector = config.PriceSelector,
-                                OldPriceSelector = config.OldPriceSelector,
-                                ImageSelector = config.ImageSelector,
-                                PaginationType = config.PaginationType,
-                                PaginationSelector = config.PaginationSelector,
-                                MaxPages = config.MaxPages,
-                                WaitSelector = config.WaitSelector,
-                                PriceMultiplier = config.PriceMultiplier,
-                                OldPriceMultiplier = config.OldPriceMultiplier,
-                                PriceCulture = config.PriceCulture
-                            };
+                            // Clone so every config field (including ones added later) reaches the sub-task.
+                            var subTaskConfig = config.Clone();
+                            subTaskConfig.TargetUrl = categoryUrl;
+                            subTaskConfig.CategorySelector = null; // Important: prevent infinite loop
                             await queueService.PublishScrapingTaskAsync(subTaskConfig);
                         }
                         logger.LogInformation("[{Store}] Discovery complete. Published {Count} sub-tasks.", config.Name, categories.Count);
