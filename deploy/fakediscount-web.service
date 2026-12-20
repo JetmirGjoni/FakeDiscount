@@ -1,0 +1,32 @@
+[Unit]
+Description=FakeDiscount Web
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=fakediscount
+Group=fakediscount
+WorkingDirectory=/opt/fakediscount/web
+ExecStart=/opt/fakediscount/web/FakeDiscountDetector.Web
+EnvironmentFile=/etc/fakediscount/fakediscount.env
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=HOME=/var/lib/fakediscount
+# Only reachable through nginx on the same machine.
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5000
+# Workstation GC: far less memory than server GC on a small VM, plenty for this traffic.
+Environment=DOTNET_gcServer=0
+
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=0
+MemoryMax=768M
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fakediscount
+
+[Install]
+WantedBy=multi-user.target

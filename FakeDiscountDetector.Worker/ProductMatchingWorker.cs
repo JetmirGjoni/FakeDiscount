@@ -61,6 +61,9 @@ namespace FakeDiscountDetector.Worker
                 await repository.SetSettingAsync(MatcherVersionKey, MatcherVersion);
             }
 
+            // Cheap check first: most runs have nothing to do, and loading every product is not free.
+            if (!await repository.AnyUngroupedAsync()) return;
+
             var all = await repository.GetAllProductsForMatchingAsync();
             var ungrouped = all.Where(p => p.GroupId == null).ToList();
             if (ungrouped.Count == 0) return;

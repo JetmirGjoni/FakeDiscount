@@ -1,0 +1,36 @@
+[Unit]
+Description=FakeDiscount Worker (scrapers, matching, maintenance)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=fakediscount
+Group=fakediscount
+WorkingDirectory=/opt/fakediscount/worker
+ExecStart=/opt/fakediscount/worker/FakeDiscountDetector.Worker
+EnvironmentFile=/etc/fakediscount/fakediscount.env
+Environment=DOTNET_ENVIRONMENT=Production
+Environment=HOME=/var/lib/fakediscount
+
+# Restart on crash, but give the sites a pause if it keeps failing.
+Restart=always
+RestartSec=15
+StartLimitIntervalSec=0
+# The Worker waits up to 60 s for the running scrape to close its browser; give it a bit more.
+TimeoutStopSec=90
+# The default (control-group) also kills any Chromium left behind when the service stops.
+KillMode=control-group
+
+# Safety net against leaks: systemd restarts the Worker instead of the VM running out of memory.
+MemoryMax=2G
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fakediscount
+
+[Install]
+WantedBy=multi-user.target

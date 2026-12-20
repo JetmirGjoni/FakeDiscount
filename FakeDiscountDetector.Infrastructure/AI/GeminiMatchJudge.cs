@@ -40,6 +40,7 @@ namespace FakeDiscountDetector.Infrastructure.AI
             if (cached != null) return cached.IsMatch;
 
             if (string.IsNullOrEmpty(_apiKey)) return null;
+            if (!GeminiBudget.TryConsume()) return null; // daily cap reached: treated like a failing call
 
             var answer = await AskAsync(a.Name, b.Name, cancellationToken);
             if (answer == null) return null;

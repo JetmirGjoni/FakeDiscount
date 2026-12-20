@@ -32,6 +32,7 @@ namespace FakeDiscountDetector.Infrastructure.AI
         public async Task<string> PredictCategoryAsync(Product product)
         {
             if (string.IsNullOrEmpty(_apiKey)) return Unknown;
+            if (!GeminiBudget.TryConsume()) return Unknown;
 
             var prompt = $"Classify the following product into a single category. Return ONLY the category name from the following list: {string.Join(", ", Categories)}.\n\n" +
                          $"Product: {product.Name}\n" +

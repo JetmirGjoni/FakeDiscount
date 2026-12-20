@@ -84,6 +84,7 @@ namespace FakeDiscountDetector.Infrastructure.AI
 
         private async Task<(float[][]? Vectors, bool RateLimited)> EmbedBatchAsync(string[] texts, CancellationToken cancellationToken)
         {
+            if (!GeminiBudget.TryConsume()) return (null, false); // daily cap reached: try again tomorrow
             var model = _options.EmbeddingModel;
             var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents";
             var body = new

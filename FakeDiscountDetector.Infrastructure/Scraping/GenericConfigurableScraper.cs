@@ -25,7 +25,22 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
         public string LastStopReason { get; private set; } = string.Empty;
 
         private static readonly SemaphoreSlim BrowserDownloadLock = new(1, 1);
-        private static bool _browserDownloaded;
+        private static string? _downloadedExecutable;
+
+        /// <summary>
+        /// A Chrome/Chromium already installed on the machine (Scraping:ChromiumPath). When set,
+        /// nothing is downloaded. Needed on ARM Linux, where no Chrome download exists.
+        /// </summary>
+        public static string? BrowserExecutablePath { get; set; }
+
+        /// <summary>Where Chrome is downloaded when no executable is configured.</summary>
+        public static string? BrowserDownloadDir { get; set; }
+
+        /// <summary>Echo the pages' own console messages to stdout (noisy; off by default).</summary>
+        public static bool LogBrowserConsole { get; set; }
+
+        // Cancelled when the task runs out of time or the app stops; the browser is then killed.
+        private CancellationToken _ct;
 
         public GenericConfigurableScraper(ScraperConfig config)
         {
@@ -33,17 +48,25 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
         }
 
         // Downloading Chromium is slow; do it once per process, not once per scrape task.
-        private static async Task EnsureBrowserAsync()
+        /// <summary>Downloads Chrome now (if needed) so the first scraping task's time limit isn't spent on it.</summary>
+        public static Task PrepareBrowserAsync() => EnsureBrowserAsync();
+
+        private static async Task<string> EnsureBrowserAsync()
         {
-            if (_browserDownloaded) return;
+            if (!string.IsNullOrEmpty(BrowserExecutablePath)) return BrowserExecutablePath;
+            if (_downloadedExecutable != null) return _downloadedExecutable;
             await BrowserDownloadLock.WaitAsync();
             try
             {
-                if (!_browserDownloaded)
+                if (_downloadedExecutable == null)
                 {
-                    await new BrowserFetcher().DownloadAsync();
-                    _browserDownloaded = true;
+                    var fetcher = string.IsNullOrEmpty(BrowserDownloadDir)
+                        ? new BrowserFetcher()
+                        : new BrowserFetcher(new BrowserFetcherOptions { Path = BrowserDownloadDir });
+                    var installed = await fetcher.DownloadAsync();
+                    _downloadedExecutable = installed.GetExecutablePath();
                 }
+                return _downloadedExecutable;
             }
             finally
             {
@@ -51,14 +74,39 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
             }
         }
 
-        private static async Task<IBrowser> LaunchBrowserAsync()
+        private async Task<IBrowser> LaunchBrowserAsync()
         {
-            await EnsureBrowserAsync();
+            var executable = await EnsureBrowserAsync();
             return await Puppeteer.LaunchAsync(new LaunchOptions
             {
                 Headless = true,
-                Args = new[] { "--no-sandbox", "--disable-setuid-sandbox" }
+                ExecutablePath = executable,
+                Args = new[]
+                {
+                    "--no-sandbox", "--disable-setuid-sandbox",
+                    // VMs and containers often have a tiny /dev/shm, which makes Chrome tabs crash.
+                    "--disable-dev-shm-usage",
+                    "--disable-gpu",
+                }
             });
+        }
+
+        // After cancellation the pagination loops stop at their next step and read what is on the
+        // page; the browser is only killed if that hasn't finished within this time (a hung call).
+        private static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(45);
+
+        /// <summary>
+        /// When the task is cancelled, kills the browser after <see cref="KillGrace"/> unless the scrape
+        /// finished first. Any Puppeteer call still waiting then fails at once, so a hung page cannot
+        /// block the worker. Dispose the result once the browser is no longer used.
+        /// </summary>
+        private CancellationTokenRegistration KillOnCancel(IBrowser browser)
+        {
+            var reg = _ct.Register(() => _ = Task.Delay(KillGrace).ContinueWith(_ =>
+            {
+                try { if (!browser.IsClosed) browser.Process?.Kill(entireProcessTree: true); } catch { /* already gone */ }
+            }));
+            return reg;
         }
 
         private static async Task<IPage> NewPageAsync(IBrowser browser)
@@ -70,12 +118,14 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
             return page;
         }
 
-        public async Task<List<string>> DiscoverCategoriesAsync()
+        public async Task<List<string>> DiscoverCategoriesAsync(CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrEmpty(_config.CategorySelector)) return new List<string>();
+            _ct = cancellationToken;
 
-            using var browser = await LaunchBrowserAsync();
-            using var page = await NewPageAsync(browser);
+            await using var browser = await LaunchBrowserAsync();
+            using var kill = KillOnCancel(browser);
+            await using var page = await NewPageAsync(browser);
 
             try
             {
@@ -85,7 +135,7 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
                 // Menus are often rendered by script after DOMContentLoaded: wait for them to appear.
                 try { await page.WaitForSelectorAsync(_config.CategorySelector, new WaitForSelectorOptions { Timeout = _config.PageTimeoutMs }); }
                 catch (WaitTaskTimeoutException) { Console.WriteLine($"[{_config.Name}] CategorySelector '{_config.CategorySelector}' not found after {_config.PageTimeoutMs} ms."); }
-                await Task.Delay(3000);
+                await Task.Delay(3000, _ct);
 
                 var links = await page.EvaluateFunctionAsync<string[]>(@"(selector) => {
                     const elements = Array.from(document.querySelectorAll(selector));
@@ -117,21 +167,28 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
             }
         }
 
-        public async Task<List<Product>> ScrapeAsync()
+        public Task<List<Product>> ScrapeAsync() => ScrapeAsync(CancellationToken.None);
+
+        public async Task<List<Product>> ScrapeAsync(CancellationToken cancellationToken)
         {
             var products = new List<Product>();
             var seenUrls = new HashSet<string>();
             LastPagesVisited = 0;
             LastStopReason = string.Empty;
+            _ct = cancellationToken;
 
-            using var browser = await LaunchBrowserAsync();
-            using var page = await NewPageAsync(browser);
+            await using var browser = await LaunchBrowserAsync();
+            using var kill = KillOnCancel(browser);
+            await using var page = await NewPageAsync(browser);
 
             await page.SetRequestInterceptionAsync(true);
-            page.Console += (sender, e) =>
+            if (LogBrowserConsole)
             {
-                Console.WriteLine($"[Browser Console] {e.Message.Text}");
-            };
+                page.Console += (sender, e) =>
+                {
+                    Console.WriteLine($"[Browser Console] {e.Message.Text}");
+                };
+            }
 
             page.Request += (sender, e) =>
             {
@@ -182,6 +239,11 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
             }
             catch (Exception ex)
             {
+                if (_ct.IsCancellationRequested)
+                {
+                    StopPagination("task cancelled (time limit or shutdown)");
+                    return products;
+                }
                 if (string.IsNullOrEmpty(LastStopReason)) StopPagination($"error: {ex.Message}");
                 Console.WriteLine($"[{_config.Name}] Error scraping: {ex.Message}");
                 try
@@ -212,6 +274,7 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
 
             while (true)
             {
+                if (_ct.IsCancellationRequested) { StopPagination("task cancelled (time limit or shutdown)"); return; }
                 LastPagesVisited = pageNo;
                 int added = await ExtractPageProducts(page, products, seenUrls);
                 Console.WriteLine($"[{_config.Name}] Page {pageNo}: {added} new products ({products.Count} total).");
@@ -272,6 +335,7 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
 
             while (true)
             {
+                if (_ct.IsCancellationRequested) { StopPagination("task cancelled (time limit or shutdown)"); break; }
                 if (batches >= PageCap) { StopPagination($"cap reached (MaxPages={_config.MaxPages})"); break; }
 
                 var btn = await GetControlInfoAsync(page);
@@ -319,6 +383,7 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
 
             while (true)
             {
+                if (_ct.IsCancellationRequested) { StopPagination("task cancelled (time limit or shutdown)"); break; }
                 // Extract as we go, in case the list is virtualised and drops items scrolled past.
                 await ExtractPageProducts(page, products, seenUrls);
                 if (batches >= PageCap) { StopPagination($"cap reached (MaxPages={_config.MaxPages})"); break; }
@@ -413,7 +478,7 @@ namespace FakeDiscountDetector.Infrastructure.Scraping
         private async Task<bool> WaitForAsync(Func<Task<bool>> condition)
         {
             var deadline = DateTime.UtcNow.AddMilliseconds(_config.PageTimeoutMs);
-            while (DateTime.UtcNow < deadline)
+            while (DateTime.UtcNow < deadline && !_ct.IsCancellationRequested)
             {
                 await Task.Delay(500);
                 if (await condition()) return true;

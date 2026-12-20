@@ -22,6 +22,7 @@ namespace FakeDiscountDetector.Core.Interfaces
 
         // Matching
         Task<List<Product>> GetAllProductsForMatchingAsync();
+        Task<bool> AnyUngroupedAsync();
         Task ResetAllGroupsAsync();
         Task SaveChangesAsync();
         Task<string?> GetSettingAsync(string key);

@@ -34,6 +34,38 @@ namespace FakeDiscountDetector.Infrastructure.Data
         }
 
         /// <summary>
+        /// Two processes (Web and Worker) share one database file: WAL lets the web app read while
+        /// the worker writes. The setting is stored in the file; both apps set it at startup so it
+        /// holds whichever starts first.
+        /// </summary>
+        public void ConfigureSqlite()
+        {
+            Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
+        }
+
+        /// <summary>
+        /// Daily upkeep: folds the WAL back into the database file and truncates it (it otherwise
+        /// only shrinks when no reader is active), and refreshes the query planner's statistics.
+        /// </summary>
+        public void RunMaintenance()
+        {
+            Database.ExecuteSqlRaw("PRAGMA wal_checkpoint(TRUNCATE);");
+            Database.ExecuteSqlRaw("PRAGMA optimize;");
+        }
+
+        /// <summary>
+        /// Writes a consistent, compacted copy of the live database to <paramref name="path"/>
+        /// (VACUUM INTO works while other connections keep reading and writing).
+        /// </summary>
+        public void BackupTo(string path)
+        {
+            if (File.Exists(path)) File.Delete(path);
+#pragma warning disable EF1002 // the path is ours, not user input; VACUUM INTO cannot take a parameter
+            Database.ExecuteSqlRaw($"VACUUM INTO '{path.Replace("'", "''")}';");
+#pragma warning restore EF1002
+        }
+
+        /// <summary>
         /// EnsureCreated only builds a database that does not exist yet, so tables added later are
         /// created here for databases made before them. Keep in step with the entities above.
         /// </summary>

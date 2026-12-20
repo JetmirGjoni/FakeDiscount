@@ -99,6 +99,8 @@ namespace FakeDiscountDetector.Infrastructure.Data
             return await _context.Products.ToListAsync();
         }
 
+        public Task<bool> AnyUngroupedAsync() => _context.Products.AnyAsync(p => p.GroupId == null);
+
         public async Task ResetAllGroupsAsync()
         {
             await _context.Products.ExecuteUpdateAsync(s => s.SetProperty(p => p.GroupId, (Guid?)null));

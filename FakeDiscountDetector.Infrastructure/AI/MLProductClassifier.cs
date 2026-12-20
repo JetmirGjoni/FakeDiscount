@@ -10,31 +10,37 @@ namespace FakeDiscountDetector.Infrastructure.AI
 {
     public class MLProductClassifier : IProductClassifier
     {
-        private readonly MLContext _mlContext;
-        private readonly string _modelPath;
-        private ITransformer? _model;
-        private PredictionEngine<ProductEntry, CategoryPrediction>? _predictionEngine;
+        // The loaded model is shared by every instance (one is created per scraping task) and
+        // reloaded only when the file on disk changes, e.g. after the nightly retrain.
+        private static readonly MLContext SharedContext = new(seed: 0);
+        private static readonly object ModelLock = new();
+        private static ITransformer? _sharedModel;
+        private static string? _sharedModelPath;
+        private static DateTime _sharedModelWriteTime;
 
-        public MLProductClassifier()
-        {
-            _mlContext = new MLContext(seed: 0);
-            _modelPath = Path.Combine(AppContext.BaseDirectory, "model.zip");
-        }
+        private PredictionEngine<ProductEntry, CategoryPrediction>? _predictionEngine;
 
         private void LoadModel()
         {
-            if (_model == null)
-            {
-                if (File.Exists(_modelPath))
-                {
-                    _model = _mlContext.Model.Load(_modelPath, out var modelInputSchema);
-                    _predictionEngine = _mlContext.Model.CreatePredictionEngine<ProductEntry, CategoryPrediction>(_model);
-                }
-                else
-                {
+            if (_predictionEngine != null) return;
 
+            var path = AppPaths.ModelFileToLoad;
+            if (!File.Exists(path)) return;
+
+            ITransformer model;
+            lock (ModelLock)
+            {
+                var writeTime = File.GetLastWriteTimeUtc(path);
+                if (_sharedModel == null || _sharedModelPath != path || _sharedModelWriteTime != writeTime)
+                {
+                    _sharedModel = SharedContext.Model.Load(path, out _);
+                    _sharedModelPath = path;
+                    _sharedModelWriteTime = writeTime;
                 }
+                model = _sharedModel;
             }
+            // Prediction engines are not thread-safe, so each instance gets its own.
+            _predictionEngine = SharedContext.Model.CreatePredictionEngine<ProductEntry, CategoryPrediction>(model);
         }
 
         public Task<string> PredictCategoryAsync(Product product)

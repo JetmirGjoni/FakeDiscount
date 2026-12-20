@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FakeDiscountDetector.Core.Configurations;
 using FakeDiscountDetector.Core.Interfaces;
+using FakeDiscountDetector.Infrastructure;
 using FakeDiscountDetector.Infrastructure.Data;
 using FakeDiscountDetector.Infrastructure.Scraping;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,7 +14,12 @@ namespace FakeDiscountDetector.Worker
 {
     using FakeDiscountDetector.Infrastructure.Messaging;
 
-    public partial class ScrapingWorker(ILogger<ScrapingWorker> logger, IServiceProvider serviceProvider, IMessageQueueService queueService) : BackgroundService
+    public partial class ScrapingWorker(
+        ILogger<ScrapingWorker> logger,
+        IServiceProvider serviceProvider,
+        IMessageQueueService queueService,
+        ScrapeTracker tracker,
+        IConfiguration configuration) : BackgroundService
     {
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -22,15 +28,39 @@ namespace FakeDiscountDetector.Worker
             // Yield first so host startup (and the other hosted services) isn't blocked,
             // then await the consumer so its failures are observed instead of being lost.
             await Task.Yield();
+            try
+            {
+                logger.LogInformation("Preparing the browser (downloads Chrome on first run)...");
+                await GenericConfigurableScraper.PrepareBrowserAsync();
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Could not prepare the browser; each task will retry. On ARM Linux set Scraping:ChromiumPath.");
+            }
+
             await queueService.ConsumeScrapingTasksAsync(async (config) =>
             {
-                logger.LogInformation("Received task for {Store}", config.Name);
-                await ProcessScrapingTask(config);
+                logger.LogInformation("Received task for {Store} ({Url})", config.Name, config.TargetUrl ?? config.BaseUrl);
+                try
+                {
+                    await ProcessScrapingTask(config, stoppingToken);
+                }
+                finally
+                {
+                    tracker.Done(config.Name);
+                }
             }, stoppingToken);
         }
 
-        private async Task ProcessScrapingTask(ScraperConfig config)
+        private async Task ProcessScrapingTask(ScraperConfig config, CancellationToken stoppingToken)
         {
+            // A hard limit per task: when it runs out the browser is killed, which unblocks any
+            // Puppeteer call that would otherwise hang and stall every task queued behind it.
+            var timeout = TimeSpan.FromMinutes(configuration.GetValue("Scraping:TaskTimeoutMinutes", 30.0));
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            timeoutCts.CancelAfter(timeout);
+            var ct = timeoutCts.Token;
+
             using (var scope = serviceProvider.CreateScope())
             {
                 var repository = scope.ServiceProvider.GetRequiredService<IProductRepository>();
@@ -47,43 +77,51 @@ namespace FakeDiscountDetector.Worker
                     if (!string.IsNullOrEmpty(config.CategorySelector) && string.IsNullOrEmpty(config.TargetUrl))
                     {
                         logger.LogInformation("[{Store}] Discovery mode: Finding categories...", config.Name);
-                        var categories = await scraper.DiscoverCategoriesAsync();
+                        var categories = await scraper.DiscoverCategoriesAsync(ct);
                         foreach (var categoryUrl in categories)
                         {
                             // Clone so every config field (including ones added later) reaches the sub-task.
                             var subTaskConfig = config.Clone();
                             subTaskConfig.TargetUrl = categoryUrl;
                             subTaskConfig.CategorySelector = null; // Important: prevent infinite loop
+                            tracker.Queued(config.Name);
                             await queueService.PublishScrapingTaskAsync(subTaskConfig);
                         }
                         logger.LogInformation("[{Store}] Discovery complete. Published {Count} sub-tasks.", config.Name, categories.Count);
+                        if (categories.Count == 0)
+                            logger.LogWarning("[{Store}] Discovery found no categories: the site may have changed.", config.Name);
                         return;
                     }
 
                     LogStartingScraping(logger, config.Name);
-                    var products = await scraper.ScrapeAsync();
+                    var products = await scraper.ScrapeAsync(ct);
                     LogScrapedProducts(logger, products.Count, config.Name);
+                    if (timeoutCts.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+                        logger.LogWarning("[{Store}] Task hit its {Minutes}-minute limit; saving the {Count} products scraped so far.",
+                            config.Name, timeout.TotalMinutes, products.Count);
+                    else if (stoppingToken.IsCancellationRequested)
+                        return; // shutting down
 
                     for (int i = 0; i < products.Count; i++)
                     {
                         var product = products[i];
-                        logger.LogInformation("Processing product {Index}/{Total}: {Name}", i + 1, products.Count, product.Name);
+                        logger.LogDebug("Processing product {Index}/{Total}: {Name}", i + 1, products.Count, product.Name);
                         try
                         {
 
                             var existingProduct = await repository.GetProductByUrlAsync(product.Url);
                             if (existingProduct == null)
                             {
-                                logger.LogInformation("Product not found in DB. Predicting category...");
+                                logger.LogDebug("Product not found in DB. Predicting category...");
                                 product.Category = await classifier.PredictCategoryAsync(product);
 
-                                logger.LogInformation("Adding new product to DB...");
+                                logger.LogDebug("Adding new product to DB...");
                                 await repository.AddProductAsync(product);
                                 LogAddedNewProduct(logger, product.Name, product.Category);
                             }
                             else
                             {
-                                logger.LogInformation("Product exists (ID: {Id}). Processing price history...", existingProduct.Id);
+                                logger.LogDebug("Product exists (ID: {Id}). Processing price history...", existingProduct.Id);
 
                                 bool changed = false;
 
@@ -115,15 +153,15 @@ namespace FakeDiscountDetector.Worker
                                     && latestPrice.Timestamp - previous.Timestamp < TimeSpan.FromHours(24);
                                 if (unchanged)
                                 {
-                                    logger.LogInformation("Price unchanged for {Name}; skipping record.", product.Name);
+                                    logger.LogDebug("Price unchanged for {Name}; skipping record.", product.Name);
                                 }
                                 else if (latestPrice != null)
                                 {
                                     latestPrice.ProductId = existingProduct.Id;
 
-                                    logger.LogInformation("Adding price record to DB...");
+                                    logger.LogDebug("Adding price record to DB...");
                                     await repository.AddPriceRecordAsync(latestPrice);
-                                    logger.LogInformation("Price record added.");
+                                    logger.LogDebug("Price record added.");
 
                                     var isFake = analyzer.IsFakeDiscount(existingProduct, latestPrice.Price, latestPrice.OriginalPrice);
                                     if (isFake)
@@ -143,10 +181,21 @@ namespace FakeDiscountDetector.Worker
                             logger.LogError(ex, "Failed to save product {Name} ({Url})", product.Name, product.Url);
                             dbContext.ChangeTracker.Clear();
                         }
-                        logger.LogInformation("Finished processing product {Index}", i + 1);
+                        logger.LogDebug("Finished processing product {Index}", i + 1);
                     }
 
+                    if (products.Count > 0)
+                        await repository.SetSettingAsync(HealthKeys.LastScrapeOk(config.Name), DateTime.UtcNow.ToString("O"));
                     logger.LogInformation("[{Store}] Scraping task completely finished.", config.Name);
+                }
+                catch (Exception ex) when (stoppingToken.IsCancellationRequested)
+                {
+                    logger.LogInformation("[{Store}] Task stopped for shutdown ({Error}).", config.Name, ex.GetType().Name);
+                }
+                catch (Exception ex) when (timeoutCts.IsCancellationRequested)
+                {
+                    logger.LogWarning("[{Store}] Task hit its {Minutes}-minute limit and was stopped ({Error}).",
+                        config.Name, timeout.TotalMinutes, ex.GetType().Name);
                 }
                 catch (Exception ex)
                 {
@@ -170,13 +219,13 @@ namespace FakeDiscountDetector.Worker
         [LoggerMessage(Level = LogLevel.Information, Message = "{ScraperName} scraped {Count} products.")]
         static partial void LogScrapedProducts(ILogger logger, int count, string scraperName);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Added new product: {Name} [{Category}]")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Added new product: {Name} [{Category}]")]
         static partial void LogAddedNewProduct(ILogger logger, string name, string category);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "POTENTIAL FAKE DISCOUNT DETECTED: {Name}. Price: {Price}, Claimed Original: {OriginalPrice}")]
         static partial void LogPotentialFakeDiscount(ILogger logger, string name, decimal price, decimal? originalPrice);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Updated price for {Name}. New Price: {Price}")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Updated price for {Name}. New Price: {Price}")]
         static partial void LogPriceUpdate(ILogger logger, string name, decimal price);
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Error during scraping cycle for {ScraperName}.")]

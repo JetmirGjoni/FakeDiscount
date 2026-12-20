@@ -40,19 +40,67 @@ namespace FakeDiscountDetector.Infrastructure.AI
 
         private static readonly object CsvLock = new();
 
-        /// <summary>
-        /// The shared training CSV at the repository root. Both apps are started from their
-        /// project folder (dotnet run), so it is one level up from the working directory.
-        /// </summary>
-        public static string DefaultCsvPath =>
-            Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "training_data.csv"));
+        /// <summary>The shared training CSV (Paths:TrainingCsv, by default at the repository root).</summary>
+        public static string DefaultCsvPath => AppPaths.TrainingCsv;
 
         public string ModelPath => _modelPath;
 
         public MLTrainingService()
         {
             _mlContext = new MLContext(seed: 0);
-            _modelPath = Path.Combine(AppContext.BaseDirectory, "model.zip");
+            _modelPath = AppPaths.ModelFile;
+        }
+
+        /// <summary>True when the training CSV changed after the model was last written.</summary>
+        public bool NeedsRetraining() =>
+            File.Exists(DefaultCsvPath) &&
+            (!File.Exists(_modelPath) || File.GetLastWriteTimeUtc(DefaultCsvPath) > File.GetLastWriteTimeUtc(_modelPath));
+
+        /// <summary>
+        /// Drops repeated examples from the CSV (same product name and store: the latest answer wins),
+        /// retrains the model from it and writes it to <see cref="ModelPath"/>. Returns the example count.
+        /// </summary>
+        public async Task<int> RetrainFromCsvAsync()
+        {
+            DeduplicateCsv();
+            var entries = (await LoadFromCsvAsync(DefaultCsvPath)).ToList();
+            if (entries.Count == 0) return 0;
+
+            await TrainModelAsync(entries.Select(e => new Product
+            {
+                Name = e.Name,
+                StoreName = e.StoreName,
+                Category = e.Category,
+                PriceHistory = new List<PriceRecord> { new PriceRecord { Price = (decimal)e.Price, Timestamp = DateTime.UtcNow } }
+            }));
+            return entries.Count;
+        }
+
+        private void DeduplicateCsv()
+        {
+            lock (CsvLock)
+            {
+                if (!File.Exists(DefaultCsvPath)) return;
+                var lines = File.ReadAllLines(DefaultCsvPath);
+                if (lines.Length < 2) return;
+
+                var latest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var order = new List<string>();
+                foreach (var line in lines.Skip(1))
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    var f = ParseCsvLine(line);
+                    if (f.Length < 4) continue;
+                    var key = f[0] + "\n" + f[1];
+                    if (!latest.ContainsKey(key)) order.Add(key);
+                    latest[key] = line;
+                }
+
+                if (order.Count == lines.Length - 1) return; // nothing to drop
+                var tmp = DefaultCsvPath + ".tmp";
+                File.WriteAllLines(tmp, new[] { lines[0] }.Concat(order.Select(k => latest[k])));
+                File.Move(tmp, DefaultCsvPath, overwrite: true);
+            }
         }
 
         public Task TrainModelAsync(IEnumerable<Product> trainingData)
@@ -76,7 +124,11 @@ namespace FakeDiscountDetector.Infrastructure.AI
 
             var model = pipeline.Fit(dataView);
 
-            _mlContext.Model.Save(model, dataView.Schema, _modelPath);
+            // Write next to the target and swap it in, so a reader never sees a half-written file.
+            Directory.CreateDirectory(Path.GetDirectoryName(_modelPath)!);
+            var tmp = _modelPath + ".tmp";
+            _mlContext.Model.Save(model, dataView.Schema, tmp);
+            File.Move(tmp, _modelPath, overwrite: true);
 
             return Task.CompletedTask;
         }

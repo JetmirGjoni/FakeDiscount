@@ -145,3 +145,10 @@ __pycache__/
 *.db
 *.db-shm
 *.db-wal
+
+# Created at runtime / by deploy/publish.sh
+deploy/out/
+data/model.zip
+data/model.zip.tmp
+data/chromium/
+data/backups/
